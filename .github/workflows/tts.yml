@@ -1,0 +1,29 @@
+name: tts
+on:
+  push:
+    branches: [ccr-944739cc-hd9gky]
+    paths: [render/tts.txt]
+permissions:
+  contents: write
+jobs:
+  tts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install edge-tts
+      - name: voice
+        run: |
+          python - <<'PY'
+          import json, asyncio, edge_tts
+          cfg = json.load(open("render/tts.json"))
+          text = open("render/tts.txt", encoding="utf-8").read().strip()
+          asyncio.run(edge_tts.Communicate(text, cfg["voice"], rate=cfg.get("rate", "+0%"), pitch=cfg.get("pitch", "+0Hz")).save("voice.mp3"))
+          PY
+      - name: encrypt and push
+        run: |
+          k=$(openssl rand -hex 32)
+          openssl enc -aes-256-cbc -pbkdf2 -pass pass:$k -in voice.mp3 -out render/voice.mp3.enc
+          printf %s "$k" | openssl pkeyutl -encrypt -pubin -inkey render/pub.pem -out render/voice.key.enc
+          git config user.name tts-bot; git config user.email tts-bot@users.noreply.github.com
+          git add render/voice.mp3.enc render/voice.key.enc
+          git commit -m "voice"; git pull --rebase; git push
