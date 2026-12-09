@@ -1,0 +1,59 @@
+name: render
+on:
+  push:
+    branches: [ccr-944739cc-hd9gky]
+    paths: [render/job.json]
+permissions:
+  contents: write
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      chunks: ${{ steps.p.outputs.chunks }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: python3 -c "import json;j=json.load(open('render/job.json'));print('chunks='+json.dumps(list(range(j['parts']))))" >> $GITHUB_OUTPUT
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        part: ${{ fromJson(needs.plan.outputs.chunks) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: libs
+        run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 libgl1 libegl-mesa0 libgl1-mesa-dri libxi6 libxkbcommon0 libsm6 libxrender1 libxxf86vm1 libxfixes3 ffmpeg >/dev/null
+      - uses: actions/cache@v4
+        with:
+          path: ~/blender
+          key: blender-5.2.5
+      - name: blender
+        run: |
+          if [ ! -x ~/blender/blender ]; then
+            mkdir -p ~/blender && curl -sSfL https://download.blender.org/release/Blender5.2/blender-5.2.5-linux-x64.tar.xz | tar xJ -C ~/blender --strip-components=1
+          fi
+          ~/blender/blender --version | head -1
+      - name: frames
+        run: |
+          read A B TAG <<< $(python3 -c "
+          import json;j=json.load(open('render/job.json'));n=j['last']-j['first']+1;k=j['parts'];i=${{ matrix.part }}
+          a=j['first']+n*i//k;b=j['first']+n*(i+1)//k-1;print(a,b,j['tag'])")
+          echo "frames $A-$B"
+          echo "A=$A" >> $GITHUB_ENV; echo "TAG=$TAG" >> $GITHUB_ENV
+          ~/blender/blender -b --factory-startup --python-exit-code 3 --python render/engine/play.py -- "$PWD/render/project/.3d" "$PWD/render/project" final "$A-$B" 2>&1 | grep -E "CHECK|Error|Traceback|Saved" | tail -n 25
+          ls render/project/.3d/frames | wc -l
+      - name: encode, encrypt, push
+        run: |
+          P=$(printf %02d ${{ matrix.part }})
+          ffmpeg -v error -y -framerate 30 -start_number $A -i render/project/.3d/frames/f_%05d.png -c:v libx264 -crf 12 -preset slow -pix_fmt yuv444p chunk.mp4
+          k=$(openssl rand -hex 32)
+          mkdir -p render/out/$TAG
+          openssl enc -aes-256-cbc -pbkdf2 -pass pass:$k -in chunk.mp4 -out render/out/$TAG/c$P.enc
+          printf %s "$k" | openssl pkeyutl -encrypt -pubin -inkey render/pub.pem -out render/out/$TAG/c$P.key
+          git config user.name render-bot; git config user.email render-bot@users.noreply.github.com
+          git add render/out/$TAG; git commit -qm "render $TAG part $P"
+          for i in 1 2 3 4 5 6 7 8; do git pull -q --rebase && git push -q && break; sleep $((RANDOM % 20 + 5)); done
