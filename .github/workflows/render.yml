@@ -39,17 +39,27 @@ jobs:
           ~/blender/blender --version | head -1
       - name: frames
         run: |
-          read A B TAG <<< $(python3 -c "
+          read A B TAG KIND FPS <<< $(python3 -c "
           import json;j=json.load(open('render/job.json'));n=j['last']-j['first']+1;k=j['parts'];i=${{ matrix.part }}
-          a=j['first']+n*i//k;b=j['first']+n*(i+1)//k-1;print(a,b,j['tag'])")
+          a=j['first']+n*i//k;b=j['first']+n*(i+1)//k-1;print(a,b,j['tag'],j.get('kind','story'),j.get('fps',30))")
           echo "frames $A-$B"
-          echo "A=$A" >> $GITHUB_ENV; echo "TAG=$TAG" >> $GITHUB_ENV
-          ~/blender/blender -b --factory-startup --python-exit-code 3 --python render/engine/play.py -- "$PWD/render/project/.3d" "$PWD/render/project" final "$A-$B" 2>&1 | grep -E "CHECK|Error|Traceback|Saved" | tail -n 25
+          echo "A=$A" >> $GITHUB_ENV; echo "TAG=$TAG" >> $GITHUB_ENV; echo "FPS=$FPS" >> $GITHUB_ENV
+          if [ "$KIND" = heroes ]; then
+            W=$PWD; cd render/heroes; mkdir -p blends
+            for c in boy teen woman; do NO_RENDER=1 CHAR=$c ~/blender/blender -b --factory-startup --python-exit-code 3 --python people.py -- blends x > /dev/null 2>&1 & done; wait
+            for c in man granny; do NO_RENDER=1 CHAR=$c ~/blender/blender -b --factory-startup --python-exit-code 3 --python people.py -- blends x > /dev/null 2>&1 & done
+            NO_RENDER=1 POSE=stand ~/blender/blender -b --factory-startup --python-exit-code 3 --python hood.py -- blends x > /dev/null 2>&1; wait
+            mv blends/pose-stand.blend blends/hood.blend; ls blends
+            ~/blender/blender -b blends/hood.blend --python-exit-code 3 --python anim.py -- blends "$W/render/project/.3d/frames" "$A-$B" 100 32 2>&1 | grep -E "CHECK|Error|Traceback" | tail -n 25
+            cd $W
+          else
+            ~/blender/blender -b --factory-startup --python-exit-code 3 --python render/engine/play.py -- "$PWD/render/project/.3d" "$PWD/render/project" final "$A-$B" 2>&1 | grep -E "CHECK|Error|Traceback|Saved" | tail -n 25
+          fi
           ls render/project/.3d/frames | wc -l
       - name: encode, encrypt, push
         run: |
           P=$(printf %02d ${{ matrix.part }})
-          ffmpeg -v error -y -framerate 30 -start_number $A -i render/project/.3d/frames/f_%05d.png -c:v libx264 -crf 12 -preset slow -pix_fmt yuv444p chunk.mp4
+          ffmpeg -v error -y -framerate $FPS -start_number $A -i render/project/.3d/frames/f_%05d.png -c:v libx264 -crf 12 -preset slow -pix_fmt yuv444p chunk.mp4
           k=$(openssl rand -hex 32)
           mkdir -p render/out/$TAG
           openssl enc -aes-256-cbc -pbkdf2 -pass pass:$k -in chunk.mp4 -out render/out/$TAG/c$P.enc
